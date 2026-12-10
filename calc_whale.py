@@ -12,6 +12,8 @@ MARKET = "forts"
 BOARD = "RFUD"
 CSV_FILE = "seed_usdrubf.csv"
 
+import time
+
 def fetch_moex_candles(interval, days_back):
     dt_from = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_back)).strftime("%Y-%m-%d")
     all_rows = []
@@ -21,8 +23,18 @@ def fetch_moex_candles(interval, days_back):
             "https://iss." + "moex" + ".com/iss/engines/"
             + f"{ENGINE}/markets/{MARKET}/boards/{BOARD}/securities/{TICKER}/candles.json?interval={interval}&from={dt_from}&start={start}&iss.meta=off"
         )
-        req = urllib.request.urlopen(url, timeout=25, context=ssl_ctx)
-        payload = json.loads(req.read().decode("utf-8"))
+        payload = None
+        for attempt in range(5):
+            try:
+                req_obj = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req_obj, timeout=45, context=ssl_ctx) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                break
+            except Exception:
+                time.sleep(2 + attempt * 2)
+        if payload is None:
+            break
+
         cols = payload["candles"]["columns"]
         data = payload["candles"]["data"]
         if not data:
@@ -44,8 +56,9 @@ def fetch_moex_candles(interval, days_back):
                 "volume": float(r[i_v] or 0.0)
             })
         start += len(data)
-        if len(data) < 500 or len(all_rows) >= 150000:
+        if len(data) < 500 or len(all_rows) >= 120000:
             break
+        time.sleep(0.15)
     return all_rows
 
 def calc_norm_daily_atr(daily_bars):
@@ -67,7 +80,7 @@ def main():
     norm_d_atr = calc_norm_daily_atr(daily_bars)
     step_p = max(norm_d_atr / 20.0, 0.001)
 
-    atoms = fetch_moex_candles(interval=1, days_back=45)
+    atoms = fetch_moex_candles(interval=1, days_back=30)
     if len(atoms) < 100:
         return
 
