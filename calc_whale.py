@@ -1,7 +1,10 @@
 import urllib.request
+import ssl
 import json
 import math
 import datetime
+
+ssl_ctx = ssl._create_unverified_context()
 
 TICKER = "USDRUBF"
 ENGINE = "futures"
@@ -18,7 +21,7 @@ def fetch_moex_candles(interval, days_back):
             "https://iss." + "moex" + ".com/iss/engines/"
             + f"{ENGINE}/markets/{MARKET}/boards/{BOARD}/securities/{TICKER}/candles.json?interval={interval}&from={dt_from}&start={start}&iss.meta=off"
         )
-        req = urllib.request.urlopen(url, timeout=25)
+        req = urllib.request.urlopen(url, timeout=25, context=ssl_ctx)
         payload = json.loads(req.read().decode("utf-8"))
         cols = payload["candles"]["columns"]
         data = payload["candles"]["data"]
