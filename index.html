@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Whale Gravity Radar — MOEX Cloud Terminal</title>
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: #131722; color: #d1d4dc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 14px; background: #1e222d; border-bottom: 1px solid #2a2e39; z-index: 10; font-size: 13px;
+  }
+  .ctrl-group { display: flex; align-items: center; gap: 6px; background: #131722; padding: 4px 10px; border-radius: 6px; border: 1px solid #2a2e39; }
+  select, input[type="text"], button {
+    background: #2a2e39; color: #fff; border: 1px solid #363a45; border-radius: 4px; padding: 4px 8px; font-size: 12px; outline: none;
+  }
+  button { cursor: pointer; background: #2962ff; border-color: #2962ff; font-weight: 600; transition: 0.15s; }
+  button:hover { background: #1e53e5; }
+  button.secondary { background: #2a2e39; border-color: #363a45; }
+  button.secondary.active { background: #00bcd4; color: #000; border-color: #00bcd4; }
+  input[type="range"] { width: 95px; accent-color: #2962ff; cursor: pointer; }
+  .val-badge { color: #00bcd4; font-weight: 600; min-width: 34px; text-align: right; }
+  #chart-wrap { position: relative; flex: 1; width: 100%; height: 100%; }
+  #tv-chart { position: absolute; inset: 0; }
+  #heat-canvas { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  #hud {
+    position: absolute; bottom: 34px; left: 12px; z-index: 6;
+    background: rgba(19, 23, 34, 0.88); border: 1px solid #363a45; border-radius: 6px;
+    padding: 8px 12px; font-size: 12px; line-height: 1.6; pointer-events: none;
+  }
+  #hud span { color: #ffeb3b; font-weight: 600; }
+  #status-bar { color: #4caf50; font-size: 12px; margin-left: auto; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="ctrl-group">
+    <label>Тикер MOEX:</label>
+    <input type="text" id="ticker-in" value="USDRUBF" style="width:85px; text-transform:uppercase;">
+    <select id="market-in">
+      <option value="futures/forts" selected>FORTS (Фьючерсы)</option>
+      <option value="stock/shares">TQBR (Акции)</option>
+      <option value="currency/selt">CETS (Валюта)</option>
+    </select>
+    <select id="tf-in">
+      <option value="60">1H</option>
+      <option value="240" selected>4H</option>
+      <option value="1440">1D</option>
+    </select>
+    <select id="days-in">
+      <option value="30">30 дней (1m)</option>
+      <option value="60" selected>60 дней (1m)</option>
+      <option value="120">120 дней (1m)</option>
+      <option value="240">240 дней (10m)</option>
+    </select>
+    <button id="load-btn">Загрузить</button>
+  </div>
+
+  <div class="ctrl-group">
+    <label>Уровень моря:</label>
+    <input type="range" id="sea-in" min="10" max="90" value="45">
+    <span class="val-badge" id="sea-val">45%</span>
+  </div>
+
+  <div class="ctrl-group">
+    <label>Гравитация:</label>
+    <input type="range" id="grav-in" min="0" max="100" step="5" value="50">
+    <span class="val-badge" id="grav-val">50%</span>
+  </div>
+
+  <div class="ctrl-group">
+    <button class="secondary active" id="range-mode-btn">Зона: Вся</button>
+    <button class="secondary active" id="ridge-btn">Хребет POC</button>
+  </div>
+
+  <div id="status-bar">Готов к загрузке</div>
+</div>
+
+<div id="chart-wrap">
+  <div id="tv-chart"></div>
+  <canvas id="heat-canvas"></canvas>
+  <div id="hud">
+    Атомов в расчёте: <span id="hud-atoms">0</span><br>
+    Norm D-ATR (шаг): <span id="hud-atr">—</span><br>
+    P92 Потолок (ТФ): <span id="hud-p92">—</span>
+  </div>
+</div>
+
+<script>
+const wrap = document.getElementById('chart-wrap');
+const chart = LightweightCharts.createChart(document.getElementById('tv-chart'), {
+  layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
+  grid: { vertLines: { color: '#1e222d' }, horzLines: { color: '#1e222d' } },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  rightPriceScale: { borderColor: '#2a2e39' },
+  timeScale: { borderColor: '#2a2e39', timeVisible: true, secondsVisible: false }
+});
+
+const candleSeries = chart.addCandlestickSeries({
+  upColor: '#26a69a', downColor: '#ef5350', borderVisible: false,
+  wickUpColor: '#26a69a', wickDownColor: '#ef5350'
+});
+
+const canvas = document.getElementById('heat-canvas');
+const ctx = canvas.getContext('2d');
+
+let rawAtoms = new Array();
+let tfCandles = new Array();
+let normD_ATR = 1.0;
+let gridModel = null;
+
+let selectClicks = new Array();
+let rangeMinT = null;
+let rangeMaxT = null;
+let showRidge = true;
+
+async function fetchMoexCandles(marketPath, ticker, interval, fromDateStr) {
+  let allRows = new Array();
+  let start = 0;
+  while (true) {
+    const url = 'https://iss.' + 'moex' + '.com/iss/engines/' + marketPath + '/securities/' + ticker + '/candles.json?interval=' + interval + '&from=' + fromDateStr + '&start=' + start + '&iss.meta=off';
+    const resp = await fetch(url);
+    const json = await resp.json();
+    const cols = json.candles.columns;
+    const data = json.candles.data;
+    if (!data || data.length === 0) break;
+
+    const iOpen = cols.indexOf('open');
+    const iHigh = cols.indexOf('high');
+    const iLow = cols.indexOf('low');
+    const iClose = cols.indexOf('close');
+    const iVol = cols.indexOf('volume');
+    const iBegin = cols.indexOf('begin');
+
+    for (let i = 0; i < data.length; i++) {
+      const r = data[i];
+      const ts = Math.floor(new Date(r[iBegin].replace(' ', 'T') + '+03:00').getTime() / 1000);
+      allRows.push({
+        time: ts, open: r[iOpen], high: r[iHigh], low: r[iLow], close: r[iClose], volume: r[iVol] || 0
+      });
+    }
+    start += data.length;
+    document.getElementById('status-bar').textContent = 'Загружено баров: ' + allRows.length + '...';
+    if (data.length < 500 || allRows.length >= 120000) break;
+  }
+  return allRows;
+}
+
+function calcNormDailyATR(dailyCandles) {
+  if (dailyCandles.length < 5) return 1.0;
+  const trs = new Array();
+  for (let i = 1; i < dailyCandles.length; i++) {
+    const c = dailyCandles[i];
+    const p = dailyCandles[i - 1];
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+    if (tr > 0) trs.push(tr);
+  }
+  trs.sort(function(a, b) { return a - b; });
+  const trim = Math.floor(trs.length * 0.15);
+  const sliced = trs.slice(trim, Math.max(trim + 1, trs.length - trim));
+  let sum = 0;
+  for (let i = 0; i < sliced.length; i++) sum += sliced[i];
+  return sum / sliced.length;
+}
+
+function buildTimeframeCandles(atoms, tfMinutes) {
+  const tfSec = tfMinutes * 60;
+  const map = new Map();
+  for (let i = 0; i < atoms.length; i++) {
+    const a = atoms[i];
+    const bucket = Math.floor(a.time / tfSec) * tfSec;
+    if (!map.has(bucket)) {
+      map.set(bucket, { time: bucket, open: a.open, high: a.high, low: a.low, close: a.close, volume: a.volume });
+    } else {
+      const bar = map.get(bucket);
+      bar.high = Math.max(bar.high, a.high);
+      bar.low = Math.min(bar.low, a.low);
+      bar.close = a.close;
+      bar.volume += a.volume;
+    }
+  }
+  return Array.from(map.values()).sort(function(a, b) { return a.time - b.time; });
+}
+
+function computeGravityModel() {
+  if (tfCandles.length < 3 || rawAtoms.length === 0) return;
+
+  const tMin = rangeMinT !== null ? rangeMinT : tfCandles[0].time;
+  const tMax = rangeMaxT !== null ? rangeMaxT : tfCandles[tfCandles.length - 1].time;
+
+  const visBars = tfCandles.filter(function(b) { return b.time >= tMin && b.time <= tMax; });
+  if (visBars.length < 2) return;
+
+  let gLo = Infinity, gHi = -Infinity;
+  for (let i = 0; i < visBars.length; i++) {
+    if (visBars[i].low < gLo) gLo = visBars[i].low;
+    if (visBars[i].high > gHi) gHi = visBars[i].high;
+  }
+  const span = Math.max(gHi - gLo, 0.0001);
+  const stepP = Math.max(normD_ATR / 20.0, span / 120.0);
+  const nRows = Math.max(15, Math.min(120, Math.ceil(span / stepP)));
+  const nCols = visBars.length;
+
+  const tfSec = parseInt(document.getElementById('tf-in').value, 10) * 60;
+  const barTimeToCol = new Map();
+  for (let i = 0; i < visBars.length; i++) barTimeToCol.set(visBars[i].time, i);
+
+  const atomGrid = new Float64Array(nCols * nRows);
+  const priceMask = new Uint8Array(nCols * nRows);
+  let usedAtoms = 0;
+
+  for (let i = 0; i < rawAtoms.length; i++) {
+    const a = rawAtoms[i];
+    if (a.time < tMin || a.time > tMax + tfSec || a.volume <= 0) continue;
+    const bucket = Math.floor(a.time / tfSec) * tfSec;
+    const cIdx = barTimeToCol.get(bucket);
+    if (cIdx === undefined) continue;
+    const rIdx = Math.max(0, Math.min(nRows - 1, Math.floor((a.close - gLo) / stepP)));
+    const flat = cIdx * nRows + rIdx;
+    atomGrid[flat] += a.volume;
+    priceMask[flat] = 1;
+    usedAtoms++;
+  }
+
+  const gravPower = parseInt(document.getElementById('grav-in').value, 10);
+  const kGrav = (gravPower / 100.0) * 1.5;
+  const gravGrid = new Float64Array(nCols * nRows);
+  const radT = 4, radY = 2;
+
+  for (let c = 0; c < nCols; c++) {
+    for (let r = 0; r < nRows; r++) {
+      const idx0 = c * nRows + r;
+      if (!priceMask[idx0]) continue;
+      const w0 = atomGrid[idx0];
+      let pull = 0.0;
+      if (kGrav > 0) {
+        for (let dt = -radT; dt <= radT; dt++) {
+          const cc = c + dt;
+          if (cc < 0 || cc >= nCols) continue;
+          for (let dy = -radY; dy <= radY; dy++) {
+            const rr = r + dy;
+            if (rr < 0 || rr >= nRows || (dt === 0 && dy === 0)) continue;
+            const wn = atomGrid[cc * nRows + rr];
+            if (wn > 0) {
+              const d = Math.sqrt(Math.pow(dt / 2.0, 2) + Math.pow(dy / 1.0, 2));
+              pull += wn / (1.0 + Math.pow(d, 1.5));
+            }
+          }
+        }
+      }
+      gravGrid[idx0] = w0 + kGrav * pull;
+    }
+  }
+
+  const nonZero = new Array();
+  for (let i = 0; i < gravGrid.length; i++) {
+    if (gravGrid[i] > 0) nonZero.push(gravGrid[i]);
+  }
+  nonZero.sort(function(a, b) { return a - b; });
+  const medVal = nonZero.length > 0 ? nonZero[Math.floor(nonZero.length * 0.5)] : 1;
+  const p92Val = nonZero.length > 2 ? nonZero[Math.floor(nonZero.length * 0.92)] : medVal * 1.5;
+  const scaleCap = Math.max(p92Val, medVal * 1.15, 1e-9);
+
+  const ridge = new Array();
+  for (let c = 0; c < nCols; c++) {
+    let bestR = -1, maxV = 0;
+    for (let r = 0; r < nRows; r++) {
+      const v = atomGrid[c * nRows + r];
+      if (v > maxV) { maxV = v; bestR = r; }
+    }
+    if (bestR >= 0) {
+      ridge.push({ time: visBars[c].time, price: gLo + (bestR + 0.5) * stepP });
+    }
+  }
+
+  gridModel = { visBars: visBars, nCols: nCols, nRows: nRows, gLo: gLo, stepP: stepP, gravGrid: gravGrid, scaleCap: scaleCap, ridge: ridge, tMin: tMin, tMax: tMax };
+  document.getElementById('hud-atoms').textContent = usedAtoms.toLocaleString('ru-RU');
+  document.getElementById('hud-atr').textContent = normD_ATR.toFixed(2) + ' (шаг ' + stepP.toFixed(3) + ')';
+  document.getElementById('hud-p92').textContent = Math.round(scaleCap).toLocaleString('ru-RU');
+  renderOverlay();
+}
+
+function getHeatColor(norm, seaCutoff) {
+  const adj = (norm - seaCutoff) / Math.max(1.0 - seaCutoff, 0.01);
+  if (adj < 0.25) return 'rgba(0, 188, 212, 0.26)';
+  if (adj < 0.50) return 'rgba(76, 175, 80, 0.34)';
+  if (adj < 0.72) return 'rgba(255, 235, 59, 0.44)';
+  if (adj < 0.88) return 'rgba(255, 87, 34, 0.58)';
+  return 'rgba(211, 47, 47, 0.78)';
+}
+
+function renderOverlay() {
+  const rect = wrap.getBoundingClientRect();
+  canvas.width = rect.width;
+  canvas.height = rect.height;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!gridModel) return;
+
+  const visBars = gridModel.visBars;
+  const nCols = gridModel.nCols;
+  const nRows = gridModel.nRows;
+  const gLo = gridModel.gLo;
+  const stepP = gridModel.stepP;
+  const gravGrid = gridModel.gravGrid;
+  const scaleCap = gridModel.scaleCap;
+  const ridge = gridModel.ridge;
+  const tMin = gridModel.tMin;
+  const tMax = gridModel.tMax;
+
+  const seaCutoff = parseInt(document.getElementById('sea-in').value, 10) / 100.0;
+  const ts = chart.timeScale();
+
+  const xStart = ts.timeToCoordinate(tMin);
+  const xEnd = ts.timeToCoordinate(tMax);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.setLineDash([5, 5]);
+  if (xStart !== null) { ctx.beginPath(); ctx.moveTo(xStart, 0); ctx.lineTo(xStart, canvas.height); ctx.stroke(); }
+  if (xEnd !== null) { ctx.beginPath(); ctx.moveTo(xEnd, 0); ctx.lineTo(xEnd, canvas.height); ctx.stroke(); }
+  ctx.restore();
+
+  ctx.save();
+  ctx.filter = 'blur(5px)';
+  for (let c = 0; c < nCols; c++) {
+    const x0 = ts.timeToCoordinate(visBars[c].time);
+    if (x0 === null) continue;
+    const xNext = c + 1 < nCols ? ts.timeToCoordinate(visBars[c + 1].time) : null;
+    const colW = xNext !== null ? Math.max(4, xNext - x0) : 8;
+
+    for (let r = 0; r < nRows; r++) {
+      const val = gravGrid[c * nRows + r];
+      if (val <= 0) continue;
+      const norm = Math.min(val / scaleCap, 1.0);
+      if (norm < seaCutoff) continue;
+
+      const yTop = candleSeries.priceToCoordinate(gLo + (r + 1) * stepP);
+      const yBot = candleSeries.priceToCoordinate(gLo + r * stepP);
+      if (yTop === null || yBot === null) continue;
+
+      ctx.fillStyle = getHeatColor(norm, seaCutoff);
+      ctx.fillRect(x0 - colW * 0.5, yTop - 1, colW + 1, Math.max(3, yBot - yTop + 2));
+    }
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+  ctx.lineWidth = 1.2;
+  for (let c = 0; c < nCols; c++) {
+    const x0 = ts.timeToCoordinate(visBars[c].time);
+    if (x0 === null) continue;
+    const xNext = c + 1 < nCols ? ts.timeToCoordinate(visBars[c + 1].time) : null;
+    const colW = xNext !== null ? Math.max(4, xNext - x0) : 8;
+    for (let r = 0; r < nRows; r++) {
+      const norm = Math.min(gravGrid[c * nRows + r] / scaleCap, 1.0);
+      const adj = (norm - seaCutoff) / Math.max(1.0 - seaCutoff, 0.01);
+      if (norm >= seaCutoff && adj >= 0.88) {
+        const yTop = candleSeries.priceToCoordinate(gLo + (r + 1) * stepP);
+        const yBot = candleSeries.priceToCoordinate(gLo + r * stepP);
+        if (yTop !== null && yBot !== null) {
+          ctx.strokeRect(x0 - colW * 0.5, yTop, colW, Math.max(2, yBot - yTop));
+        }
+      }
+    }
+  }
+  ctx.restore();
+
+  if (showRidge && ridge.length >= 2) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < ridge.length; i++) {
+      const pt = ridge[i];
+      const x = ts.timeToCoordinate(pt.time);
+      const y = candleSeries.priceToCoordinate(pt.price);
+      if (x !== null && y !== null) {
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+async function loadData() {
+  try {
+    const ticker = document.getElementById('ticker-in').value.trim().toUpperCase();
+    const market = document.getElementById('market-in').value;
+    const days = parseInt(document.getElementById('days-in').value, 10);
+    const tfMin = parseInt(document.getElementById('tf-in').value, 10);
+    const atomInterval = days > 120 ? 10 : 1;
+
+    const dFrom = new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+    const dFromDaily = new Date(Date.now() - 220 * 86400 * 1000).toISOString().slice(0, 10);
+
+    document.getElementById('status-bar').textContent = 'Загрузка дневного ATR...';
+    const dailyData = await fetchMoexCandles(market, ticker, 24, dFromDaily);
+    normD_ATR = calcNormDailyATR(dailyData);
+
+    document.getElementById('status-bar').textContent = 'Загрузка ' + atomInterval + 'm атомов ' + ticker + '...';
+    rawAtoms = await fetchMoexCandles(market, ticker, atomInterval, dFrom);
+
+    tfCandles = buildTimeframeCandles(rawAtoms, tfMin);
+    candleSeries.setData(tfCandles);
+    chart.timeScale().fitContent();
+
+    rangeMinT = null;
+    rangeMaxT = null;
+    document.getElementById('range-mode-btn').textContent = 'Зона: Вся';
+    computeGravityModel();
+    document.getElementById('status-bar').textContent = 'Готово: ' + ticker + ' (' + atomInterval + 'm)';
+  } catch (err) {
+    document.getElementById('status-bar').textContent = 'Ошибка загрузки MOEX (проверьте тикер/рынок)';
+  }
+}
+
+document.getElementById('load-btn').addEventListener('click', loadData);
+document.getElementById('tf-in').addEventListener('change', function() {
+  const tfMin = parseInt(document.getElementById('tf-in').value, 10);
+  tfCandles = buildTimeframeCandles(rawAtoms, tfMin);
+  candleSeries.setData(tfCandles);
+  computeGravityModel();
+});
+
+document.getElementById('sea-in').addEventListener('input', function(e) {
+  document.getElementById('sea-val').textContent = e.target.value + '%';
+  renderOverlay();
+});
+
+document.getElementById('grav-in').addEventListener('input', function(e) {
+  document.getElementById('grav-val').textContent = e.target.value + '%';
+  computeGravityModel();
+});
+
+document.getElementById('ridge-btn').addEventListener('click', function(e) {
+  showRidge = !showRidge;
+  e.target.classList.toggle('active', showRidge);
+  renderOverlay();
+});
+
+chart.subscribeClick(function(param) {
+  if (!param.time) return;
+  selectClicks.push(param.time);
+  if (selectClicks.length === 1) {
+    document.getElementById('range-mode-btn').textContent = 'Кликните 2-ю границу...';
+  } else if (selectClicks.length >= 2) {
+    rangeMinT = Math.min(selectClicks[0], selectClicks[1]);
+    rangeMaxT = Math.max(selectClicks[0], selectClicks[1]);
+    selectClicks = new Array();
+    document.getElementById('range-mode-btn').textContent = 'Сбросить зону';
+    computeGravityModel();
+  }
+});
+
+document.getElementById('range-mode-btn').addEventListener('click', function() {
+  selectClicks = new Array();
+  rangeMinT = null;
+  rangeMaxT = null;
+  document.getElementById('range-mode-btn').textContent = 'Зона: Вся';
+  computeGravityModel();
+});
+
+chart.timeScale().subscribeVisibleLogicalRangeChange(renderOverlay);
+window.addEventListener('resize', renderOverlay);
+
+loadData();
+</script>
+</body>
+</html>
