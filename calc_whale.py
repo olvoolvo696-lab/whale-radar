@@ -194,7 +194,7 @@ def main():
     with open(CSV_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(final_lines) + "\n")
 
-    recent_lines = final_lines[-600:]
+    recent_lines = final_lines[-2000:]
     packed_str = "\\n".join(recent_lines)
     pine_code = (
         '//@version=6\n'
