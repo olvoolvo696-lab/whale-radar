@@ -193,18 +193,24 @@ def main():
 
     with open(CSV_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(final_lines) + "\n")
+    
+        recent_lines = final_lines[-1950:]
+        p1 = "\\n".join(recent_lines[0:650])
+        p2 = "\\n".join(recent_lines[650:1300])
+        p3 = "\\n".join(recent_lines[1300:1950])
+        pine_code = (
+            '//@version=6\n'
+            'library("WhaleGravityData", overlay=true)\n\n'
+            'export get_csv_1() =>\n'
+            f'    "{p1}"\n\n'
+            'export get_csv_2() =>\n'
+            f'    "{p2}"\n\n'
+            'export get_csv_3() =>\n'
+            f'    "{p3}"\n'
+        )
+        with open(PINE_OUT, "w", encoding="utf-8") as f:
+            f.write(pine_code)
 
-    recent_lines = final_lines[-2000:]
-    packed_str = "\\n".join(recent_lines)
-    pine_code = (
-        '//@version=6\n'
-        'library("WhaleGravityData", overlay=true)\n\n'
-        '// @function Возвращает актуальные 1m уровни гравитации из облака\n'
-        'export get_csv() =>\n'
-        f'    "{packed_str}"\n'
-    )
-    with open(PINE_OUT, "w", encoding="utf-8") as f:
-        f.write(pine_code)
 
 if __name__ == "__main__":
     main()
