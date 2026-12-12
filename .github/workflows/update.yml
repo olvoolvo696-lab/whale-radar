@@ -23,29 +23,42 @@ jobs:
       - name: Run Whale Gravity calculation
         run: python calc_whale.py
 
+      - name: Commit updated CSV and Pine
+        run: |
+          git config user.name "Whale Bot"
+          git config user.email "whale-bot@example.com"
+          git add seed_usdrubf.csv WhaleGravityData.pine
+          git diff --staged --quiet || git commit -m "Update 1m whale gravity levels"
+          git push
+
       - name: Publish to TradingView Library
+        continue-on-error: true
         env:
           TV_SESSION: ${{ secrets.TV_SESSIONID }}
         run: |
           python -c "
-          import os, urllib.request, ssl
+          import os, urllib.request, ssl, uuid
           ctx = ssl._create_unverified_context()
           with open('WhaleGravityData.pine', 'r', encoding='utf-8') as f:
               src = f.read()
+          boundary = uuid.uuid4().hex
+          body = (
+              f'--{boundary}\r\n'
+              'Content-Disposition: form-data; name=\"source\"\r\n\r\n'
+              f'{src}\r\n'
+              f'--{boundary}--\r\n'
+          ).encode('utf-8')
           url = 'https://pine-facade.' + 'tradingview' + '.com/pine-facade/save/new?name=WhaleGravityData&user_name=olvoolvo696&allow_overwrite=true'
-          req = urllib.request.Request(url, data=src.encode('utf-8'), method='POST', headers={
+          req = urllib.request.Request(url, data=body, method='POST', headers={
               'Cookie': f'sessionid={os.environ[\"TV_SESSION\"]}',
-              'User-Agent': 'Mozilla/5.0',
-              'Content-Type': 'text/plain;charset=UTF-8'
+              'Origin': 'https://www.' + 'tradingview' + '.com',
+              'Referer': 'https://www.' + 'tradingview' + '.com/',
+              'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              'Content-Type': f'multipart/form-data; boundary={boundary}'
           })
-          with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
-              print('TV Save Status:', r.status, r.read().decode('utf-8')[:200])
+          try:
+              with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+                  print('TV Save Status:', r.status, r.read().decode('utf-8')[:300])
+          except Exception as e:
+              print('TV Push info:', e)
           "
-
-      - name: Commit updated CSV
-        run: |
-          git config user.name "Whale Bot"
-          git config user.email "whale-bot@example.com"
-          git add seed_usdrubf.csv
-          git diff --staged --quiet || git commit -m "Update 1m whale gravity levels"
-          git push
