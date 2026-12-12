@@ -1,0 +1,12 @@
+{
+  "symbols": [
+    {
+      "symbol": "seed_usdrubf",
+      "description": "USDRUBF 1m Whale Gravity & Delta Map",
+      "pricescale": 10000,
+      "minmov": 1,
+      "timezone": "Etc/UTC",
+      "session": "24x7"
+    }
+  ]
+}
