@@ -3,6 +3,8 @@ import ssl
 import json
 import math
 import datetime
+import time
+import os
 
 ssl_ctx = ssl._create_unverified_context()
 
@@ -11,8 +13,7 @@ ENGINE = "futures"
 MARKET = "forts"
 BOARD = "RFUD"
 CSV_FILE = "seed_usdrubf.csv"
-
-import time
+PINE_OUT = "WhaleGravityData.pine"
 
 def fetch_moex_candles(interval, days_back):
     dt_from = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_back)).strftime("%Y-%m-%d")
@@ -75,13 +76,29 @@ def calc_norm_daily_atr(daily_bars):
     core = trs[trim:max(trim + 1, len(trs) - trim)]
     return sum(core) / len(core)
 
+def load_existing_csv():
+    history = {}
+    if os.path.exists(CSV_FILE):
+        with open(CSV_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                ln = line.strip()
+                if not ln:
+                    continue
+                parts = ln.split(",")
+                if len(parts) >= 6:
+                    history[parts[0]] = ln
+    return history
+
 def main():
+    history_map = load_existing_csv()
+    days_to_fetch = 3 if len(history_map) > 200 else 30
+
     daily_bars = fetch_moex_candles(interval=24, days_back=220)
     norm_d_atr = calc_norm_daily_atr(daily_bars)
     step_p = max(norm_d_atr / 20.0, 0.001)
 
-    atoms = fetch_moex_candles(interval=1, days_back=30)
-    if len(atoms) < 100:
+    atoms = fetch_moex_candles(interval=1, days_back=days_to_fetch)
+    if len(atoms) < 20:
         return
 
     tf_sec = 900
@@ -142,7 +159,6 @@ def main():
     p92 = non_zero[int(len(non_zero) * 0.92)] if len(non_zero) > 2 else 1.0
     scale_cap = max(p92, 1e-9)
 
-    lines = []
     for c_idx, b_ts in enumerate(sorted_ts):
         dt_str = datetime.datetime.fromtimestamp(b_ts, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         best_r = -1
@@ -170,10 +186,25 @@ def main():
         tot_v = atom_grid[c_idx][best_r]
         delta_pct = round((delta_grid[c_idx][best_r] / tot_v) * 100.0, 1) if tot_v > 0 else 0.0
 
-        lines.append(f"{dt_str},{zone_top},{poc_p},{zone_bot},{strength},{delta_pct}")
+        history_map[dt_str] = f"{dt_str},{zone_top},{poc_p},{zone_bot},{strength},{delta_pct}"
+
+    sorted_keys = sorted(history_map.keys())[-2500:]
+    final_lines = [history_map[k] for k in sorted_keys]
 
     with open(CSV_FILE, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write("\n".join(final_lines) + "\n")
+
+    recent_lines = final_lines[-600:]
+    packed_str = "\\n".join(recent_lines)
+    pine_code = (
+        '//@version=6\n'
+        'library("WhaleGravityData", overlay=true)\n\n'
+        '// @function Возвращает актуальные 1m уровни гравитации из облака\n'
+        'export get_csv() =>\n'
+        f'    "{packed_str}"\n'
+    )
+    with open(PINE_OUT, "w", encoding="utf-8") as f:
+        f.write(pine_code)
 
 if __name__ == "__main__":
     main()
