@@ -91,7 +91,7 @@ def load_existing_csv():
 
 def main():
     history_map = load_existing_csv()
-    days_to_fetch = 3 if len(history_map) > 200 else 30
+    days_to_fetch = 5 if len(history_map) > 200 else 30
 
     daily_bars = fetch_moex_candles(interval=24, days_back=220)
     norm_d_atr = calc_norm_daily_atr(daily_bars)
