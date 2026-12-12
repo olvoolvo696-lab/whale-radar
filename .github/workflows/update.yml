@@ -23,6 +23,25 @@ jobs:
       - name: Run Whale Gravity calculation
         run: python calc_whale.py
 
+      - name: Publish to TradingView Library
+        env:
+          TV_SESSION: ${{ secrets.TV_SESSIONID }}
+        run: |
+          python -c "
+          import os, urllib.request, ssl
+          ctx = ssl._create_unverified_context()
+          with open('WhaleGravityData.pine', 'r', encoding='utf-8') as f:
+              src = f.read()
+          url = 'https://pine-facade.' + 'tradingview' + '.com/pine-facade/save/new?name=WhaleGravityData&user_name=olvoolvo696&allow_overwrite=true'
+          req = urllib.request.Request(url, data=src.encode('utf-8'), method='POST', headers={
+              'Cookie': f'sessionid={os.environ[\"TV_SESSION\"]}',
+              'User-Agent': 'Mozilla/5.0',
+              'Content-Type': 'text/plain;charset=UTF-8'
+          })
+          with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+              print('TV Save Status:', r.status, r.read().decode('utf-8')[:200])
+          "
+
       - name: Commit updated CSV
         run: |
           git config user.name "Whale Bot"
